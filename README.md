@@ -88,17 +88,42 @@ The asset tree shows the sync status of each asset at a glance:
 ### Table editor
 
 Click **▦ Table** (or `Ctrl+T`) to open a 2D top-down view of the game's local save — the one
-in your TTS saves folder — without launching Tabletop Simulator.
+in your TTS saves folder — and rearrange it without launching Tabletop Simulator.
 
 - Real images for cards, decks (top card, with a card count), tiles and tokens; anything else
-  (dice, models, bags…) is drawn as a labelled placeholder
-- Scroll to zoom, drag the background (or middle-click drag) to pan, **F** to fit everything
-- Click an object to see its properties (position, rotation, scale, face up/down, locked…)
+  (dice, models, bags…) is drawn as a labelled placeholder in its own colour
+- Scroll or pinch to zoom, drag the background (or two-finger scroll) to pan, `Ctrl+0` to fit
 - **Snap points & zones** (`Z`) toggles global snap points and hand/scripting zones
-- Reloads automatically when the save changes on disk (e.g. after saving in TTS or a Pull)
 
-Images are read from TTS's own cache when available, otherwise downloaded once and cached
-locally. The editor is read-only for now; moving, rotating and scaling objects come next.
+Editing works like Keynote or Photoshop:
+
+- **Move**: drag. Selected objects move together; `Cmd`-click adds or removes from the selection.
+- **Smart guides**: while dragging, edges and centres snap to other objects, to equal spacing
+  between neighbours, and to the grid lines (every unit when zoomed in, every 5 when zoomed out).
+  Toggle them with **📐 Guides** (`G`), or hold `Cmd` while dragging to ignore them.
+- **Scale**: drag a corner handle (the opposite corner stays put; hold `Alt` to scale from the
+  centre). Scale is always uniform, as in TTS.
+- **Rotate**: drag the round handle above the object — 15° steps, hold `Shift` to rotate freely.
+- **Nudge**: arrow keys move 0.1 units, `Shift`+arrow 1 unit.
+
+| Action | Shortcut |
+|--------|----------|
+| Rotate 15° left / right | `Q` / `E` |
+| Flip | `F` |
+| Scale up / down | `+` / `-` |
+| Lock / unlock | `L` — locked objects can't be moved, rotated or scaled until unlocked |
+| Guides on / off | `G` |
+| Save | `Ctrl+S` |
+| Reload from disk (discards edits) | `Ctrl+R` |
+
+The properties panel edits position, rotation (snapped to 15°), uniform scale, face down and
+locked for the selected object. Objects dropped onto others are raised to rest on top of them.
+
+Saving writes only the objects you changed and keeps a timestamped backup of the previous save
+in `processed/<game>/backups/` (last 20). TTS doesn't reload saves by itself: load the game
+again in TTS to see the changes — and if TTS saves the game first, it overwrites them. If the
+save changes on disk while you have unsaved edits, the editor asks before overwriting. Use
+**Update** in the main window to share the new layout.
 
 ### Team workflow
 

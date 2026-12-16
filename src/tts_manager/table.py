@@ -17,6 +17,7 @@ image-shaped objects (tokens, tiles) keep a constant *area* — base² per unit 
 scale — with the image aspect ratio splitting it between width and depth.
 """
 
+import copy
 import math
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -52,6 +53,12 @@ LEGACY_DECK_BASE = 3.71
 
 # TTS renders bags with a cloth texture that darkens their ColorDiffuse.
 CONTAINER_SHADE = 0.45
+
+# Editing
+ROTATION_STEP = 15.0  # degrees; rotations always land on multiples of this
+SCALE_STEP = 1.1  # factor applied per scale-up/down
+MIN_SCALE, MAX_SCALE = 0.05, 100.0
+DROP_CLEARANCE = 0.5  # units above the highest object underneath when dropping onto it
 
 # Kinds whose footprint follows the image aspect ratio (constant area).
 ASPECT_FROM_IMAGE = {ItemKind.TILE, ItemKind.TOKEN, ItemKind.FIGURINE}
@@ -105,8 +112,9 @@ class TableItem:
     face_down: bool = False
     locked: bool = False
     count: int = 0  # cards in a deck / objects in a container
-    image: ImageRef | None = None  # the side currently visible
-    front: ImageRef | None = None
+    up_image: ImageRef | None = None  # what is visible face up
+    down_image: ImageRef | None = None  # what is visible face down
+    front: ImageRef | None = None  # front/back of the card or object currently on top
     back: ImageRef | None = None
     aspect_from_image: bool = False
     scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
@@ -117,6 +125,16 @@ class TableItem:
     @property
     def label(self) -> str:
         return self.nickname or self.name
+
+    @property
+    def image(self) -> ImageRef | None:
+        """The side currently visible."""
+        return self.down_image if self.face_down else self.up_image
+
+    @property
+    def editable(self) -> bool:
+        """Zones are structural and locked objects stay put (like in TTS) until unlocked."""
+        return self.kind != ItemKind.ZONE and not self.locked
 
     @property
     def shape_image(self) -> ImageRef | None:
@@ -144,14 +162,19 @@ class TableLayout:
     items: list[TableItem] = field(default_factory=list)
     snap_points: list[SnapPoint] = field(default_factory=list)
     table_name: str = ""
+    source_hash: str = ""  # hash of the save file this layout was read from (set by the manager)
 
     def image_urls(self) -> set[str]:
         urls = set()
         for item in self.items:
-            for ref in (item.front, item.back):
+            for ref in (item.front, item.back, item.up_image, item.down_image):
                 if ref and ref.url:
                     urls.add(ref.url)
         return urls
+
+
+class TableConflictError(RuntimeError):
+    """The save on disk no longer matches the layout being edited."""
 
 
 # ----------------------------------------------------------------------
@@ -194,6 +217,153 @@ def apply_image_aspect(item: TableItem, aspect: float) -> None:
 def is_face_down(rot_z: float) -> bool:
     """TTS objects flipped around their long axis have rotZ ≈ 180."""
     return abs(_normalize(rot_z)) > 90.0
+
+
+# ----------------------------------------------------------------------
+# Editing (mutates TableItems; apply_edits writes them back to a save)
+# ----------------------------------------------------------------------
+
+
+def snap_rotation(rotation: float, step: float = ROTATION_STEP) -> float:
+    """Nearest multiple of step, in [0, 360)."""
+    return (round(rotation / step) * step) % 360.0
+
+
+def rotate_step(item: TableItem, direction: int, step: float = ROTATION_STEP) -> None:
+    """Rotate to the next multiple of step clockwise (+1) or counter-clockwise (-1)."""
+    eps = 1e-6
+    current = item.rotation % 360.0
+    if direction > 0:
+        target = math.floor(current / step + eps) * step + step
+    else:
+        target = math.ceil(current / step - eps) * step - step
+    item.rotation = target % 360.0
+
+
+def set_rotation(item: TableItem, rotation: float, snap: bool = True) -> None:
+    item.rotation = snap_rotation(rotation) if snap else rotation % 360.0
+
+
+def flip(item: TableItem) -> None:
+    item.face_down = not item.face_down
+
+
+def scale_by(item: TableItem, factor: float) -> None:
+    """Scale uniformly, clamped so the X scale stays within [MIN_SCALE, MAX_SCALE]."""
+    sx = item.scale[0] or 1.0
+    factor = min(max(factor, MIN_SCALE / sx), MAX_SCALE / sx)
+    item.scale = tuple(s * factor for s in item.scale)  # type: ignore[assignment]
+    item.width *= factor
+    item.depth *= factor
+
+
+def set_scale(item: TableItem, scale_x: float) -> None:
+    scale_by(item, scale_x / (item.scale[0] or 1.0))
+
+
+@dataclass(frozen=True)
+class TransformSnapshot:
+    """Transform state at the start of a handle drag, so each step recomputes from it."""
+
+    x: float
+    y: float
+    width: float
+    depth: float
+    rotation: float
+    scale: tuple[float, float, float]
+
+
+def snapshot(item: TableItem) -> TransformSnapshot:
+    return TransformSnapshot(item.x, item.y, item.width, item.depth, item.rotation, item.scale)
+
+
+def restore(item: TableItem, snap: TransformSnapshot) -> None:
+    item.x, item.y, item.width, item.depth = snap.x, snap.y, snap.width, snap.depth
+    item.rotation, item.scale = snap.rotation, snap.scale
+
+
+def drag_scale(
+    item: TableItem, start: TransformSnapshot, anchor: tuple[float, float], factor: float
+) -> None:
+    """Scale uniformly by factor relative to start, keeping anchor fixed on the table.
+
+    The anchor is the opposite corner (Keynote/Photoshop default) or the centre.
+    """
+    restore(item, start)
+    scale_by(item, factor)
+    effective = item.scale[0] / (start.scale[0] or 1.0)
+    ax, ay = anchor
+    item.x = ax + (start.x - ax) * effective
+    item.y = ay + (start.y - ay) * effective
+
+
+def pointer_angle(cx: float, cy: float, px: float, py: float) -> float:
+    """Clockwise angle in degrees of the point (px, py) around (cx, cy); 0 = straight up."""
+    return math.degrees(math.atan2(px - cx, -(py - cy))) % 360.0
+
+
+def drag_rotate(
+    item: TableItem, start: TransformSnapshot, start_angle: float, angle: float, snap: bool = True
+) -> None:
+    """Rotate by how far the pointer turned around the item since the drag started."""
+    set_rotation(item, start.rotation + (angle - start_angle), snap=snap)
+
+
+def footprint_bounds(item: TableItem) -> tuple[float, float, float, float]:
+    """Axis-aligned (left, top, right, bottom) bounds of the rotated footprint, screen space."""
+    a = math.radians(item.rotation)
+    c, s = abs(math.cos(a)), abs(math.sin(a))
+    half_w = (item.width * c + item.depth * s) / 2
+    half_h = (item.width * s + item.depth * c) / 2
+    return item.x - half_w, item.y - half_h, item.x + half_w, item.y + half_h
+
+
+def _overlaps(a: TableItem, b: TableItem) -> bool:
+    al, at, ar, ab = footprint_bounds(a)
+    bl, bt, br, bb = footprint_bounds(b)
+    return al < br and bl < ar and at < bb and bt < ab
+
+
+def resting_height(item: TableItem, others: list[TableItem]) -> float:
+    """Height to drop item at so it lands on top of whatever it now overlaps, never lower.
+
+    TTS resolves the rest with physics when the save loads; spawning inside another
+    object would instead fling it away.
+    """
+    height = item.height
+    for other in others:
+        if other is item or other.kind == ItemKind.ZONE:
+            continue
+        if _overlaps(item, other):
+            height = max(height, other.height + DROP_CLEARANCE)
+    return height
+
+
+def apply_edits(save: dict, items: list[TableItem]) -> dict:
+    """Return a copy of save with the Transform/Locked state of the given items written back.
+
+    Each item is matched by its ObjectStates index and must still have the same GUID;
+    otherwise TableConflictError is raised and nothing is applied.
+    """
+    result = copy.deepcopy(save)
+    objects = result.get("ObjectStates", [])
+    for item in items:
+        if item.index >= len(objects) or objects[item.index].get("GUID", "") != item.guid:
+            raise TableConflictError(
+                f"Object '{item.label}' ({item.guid}) is no longer at position {item.index}"
+            )
+    for item in items:
+        obj = objects[item.index]
+        t = obj.setdefault("Transform", {})
+        t["posX"] = round(item.x, 5)
+        t["posY"] = round(item.height, 5)
+        t["posZ"] = round(-item.y, 5)
+        t["rotY"] = round((item.rotation + 180.0) % 360.0, 5)
+        if is_face_down(float(t.get("rotZ", 0.0))) != item.face_down:
+            t["rotZ"] = round((float(t.get("rotZ", 0.0)) + 180.0) % 360.0, 5)
+        t["scaleX"], t["scaleY"], t["scaleZ"] = (round(v, 5) for v in item.scale)
+        obj["Locked"] = item.locked
+    return result
 
 
 # ----------------------------------------------------------------------
@@ -281,6 +451,7 @@ def _item_from_object(index: int, obj: dict) -> TableItem:
 
     if kind == ItemKind.CARD:
         item.front, item.back = _card_images(obj, obj.get("CustomDeck", {}))
+        item.up_image, item.down_image = item.front, item.back
     elif kind == ItemKind.DECK:
         contained = obj.get("ContainedObjects", []) or []
         # Legacy decks may only list DeckIDs; a bare CardID is enough to find the image.
@@ -288,14 +459,19 @@ def _item_from_object(index: int, obj: dict) -> TableItem:
         item.count = len(cards)
         if cards:
             # Face down, the visible card is the one drawn next (first); face up, the last one.
+            custom_deck = obj.get("CustomDeck", {})
+            item.up_image = _card_images(cards[-1], custom_deck)[0]
+            item.down_image = _card_images(cards[0], custom_deck)[1]
             top = cards[0] if face_down else cards[-1]
-            item.front, item.back = _card_images(top, obj.get("CustomDeck", {}))
+            item.front, item.back = _card_images(top, custom_deck)
     elif kind in (ItemKind.TILE, ItemKind.TOKEN, ItemKind.FIGURINE):
         img = obj.get("CustomImage", {})
         if img.get("ImageURL"):
             item.front = ImageRef(img["ImageURL"])
         if img.get("ImageSecondaryURL"):
             item.back = ImageRef(img["ImageSecondaryURL"])
+        # Without a back of its own, a flipped tile/token shows its front mirrored; keep the front.
+        item.up_image, item.down_image = item.front, item.back or item.front
         item.round_shape = img.get("CustomTile", {}).get("Type") == _TILE_TYPE_CIRCLE
     elif kind == ItemKind.ZONE:
         # Zones are unit cubes stretched by their scale: the scale *is* the size.
@@ -315,12 +491,4 @@ def _item_from_object(index: int, obj: dict) -> TableItem:
             shade = CONTAINER_SHADE if kind == ItemKind.CONTAINER else 1.0
             r, g, b = (float(c.get(ch, 1.0)) * shade for ch in "rgb")
             item.color = (r, g, b)
-
-    if face_down:
-        # Without a back of its own, a flipped tile/token shows its front mirrored; keep the front.
-        item.image = item.back or (
-            item.front if kind != ItemKind.CARD and kind != ItemKind.DECK else None
-        )
-    else:
-        item.image = item.front
     return item

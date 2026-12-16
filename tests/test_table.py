@@ -6,11 +6,27 @@ from tts_manager.builder import build_card, build_deck, build_tile, build_token
 from tts_manager.image_cache import ImageCache, tts_cache_name
 from tts_manager.table import (
     BASE_SIZES,
+    DROP_CLEARANCE,
+    MIN_SCALE,
     ImageRef,
     ItemKind,
+    TableConflictError,
+    apply_edits,
     apply_image_aspect,
+    drag_rotate,
+    drag_scale,
+    flip,
+    footprint_bounds,
     is_face_down,
     layout_from_save,
+    pointer_angle,
+    resting_height,
+    rotate_step,
+    scale_by,
+    set_rotation,
+    set_scale,
+    snap_rotation,
+    snapshot,
 )
 
 
@@ -330,3 +346,195 @@ def test_face_down_deck_custom_takes_shape_from_front() -> None:
 def test_regular_items_need_only_visible_image() -> None:
     deck = _place(build_deck("d", 1, "https://x/s.png", "https://x/b.png", 2, 1, 2), rotZ=180.0)
     assert layout_from_save(_save(deck)).items[0].image_urls_needed() == ["https://x/b.png"]
+
+
+# ----------------------------------------------------------------------
+# Editing
+# ----------------------------------------------------------------------
+
+
+def _item(obj: dict):
+    return layout_from_save(_save(obj)).items[0]
+
+
+@pytest.mark.parametrize(
+    ("rotation", "expected"), [(0.0, 0.0), (7.0, 0.0), (8.0, 15.0), (352.0, 345.0), (359.0, 0.0)]
+)
+def test_snap_rotation(rotation: float, expected: float) -> None:
+    assert snap_rotation(rotation) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("start", "direction", "expected"),
+    [
+        (0.0, 1, 15.0),
+        (0.0, -1, 345.0),
+        (7.0, 1, 15.0),
+        (7.0, -1, 0.0),
+        (345.0, 1, 0.0),
+        (15.0, -1, 0.0),
+    ],
+)
+def test_rotate_step_lands_on_next_multiple(start: float, direction: int, expected: float) -> None:
+    item = _item(build_token("gem", "u"))
+    item.rotation = start
+    rotate_step(item, direction)
+    assert item.rotation == pytest.approx(expected)
+
+
+def test_flip_swaps_visible_side_of_card() -> None:
+    item = _item(build_card("hero", 1, "https://x/f.png", "https://x/b.png"))
+    flip(item)
+    assert item.face_down and item.image == ImageRef("https://x/b.png")
+    flip(item)
+    assert item.image == ImageRef("https://x/f.png", 1, 1, 0)
+
+
+def test_flip_deck_shows_first_card_back_then_last_card_front() -> None:
+    deck = _place(
+        build_deck("d", 2, "https://x/s.png", "https://x/b.png", 3, 2, 5, unique_back=True),
+        rotZ=180.0,
+    )
+    item = _item(deck)
+    assert item.image == ImageRef("https://x/b.png", 3, 2, 0)
+    flip(item)
+    assert item.image == ImageRef("https://x/s.png", 3, 2, 4)
+
+
+def test_scale_by_is_uniform_and_resizes_footprint() -> None:
+    item = _item(build_card("hero", 1, "u"))
+    w, d = item.width, item.depth
+    scale_by(item, 2.0)
+    assert item.scale == (2.0, 2.0, 2.0)
+    assert (item.width, item.depth) == (pytest.approx(w * 2), pytest.approx(d * 2))
+
+
+def test_scale_is_clamped() -> None:
+    item = _item(build_card("hero", 1, "u"))
+    set_scale(item, 0.0001)
+    assert item.scale[0] == pytest.approx(MIN_SCALE)
+
+
+def test_locked_and_zone_items_are_not_editable() -> None:
+    card = build_card("hero", 1, "u")
+    assert _item(card).editable
+    card["Locked"] = True
+    assert not _item(card).editable
+    assert not _item({"Name": "HandTrigger", "Transform": {}}).editable
+
+
+def test_resting_height_lands_on_top_of_overlapping_objects() -> None:
+    board = _place(build_tile("board", "u"), posY=1.0, scaleX=5.0, scaleZ=5.0)
+    gem = _place(build_token("gem", "u"), posX=30.0, posY=1.0, scaleX=0.2, scaleZ=0.2)
+    zone = {"Name": "HandTrigger", "Transform": {"posY": 10.0, "scaleX": 50.0, "scaleZ": 50.0}}
+    items = layout_from_save(_save(board, gem, zone)).items
+    gem_item = items[1]
+    assert resting_height(gem_item, items) == pytest.approx(1.0)  # off the board; zones ignored
+    gem_item.x = 0.0
+    assert resting_height(gem_item, items) == pytest.approx(1.0 + DROP_CLEARANCE)
+
+
+def test_footprint_bounds_account_for_rotation() -> None:
+    item = _item(build_card("hero", 1, "u"))  # 2 x 3
+    item.rotation = 90.0
+    left, top, right, bottom = footprint_bounds(item)
+    assert (right - left, bottom - top) == (pytest.approx(3.0), pytest.approx(2.0))
+
+
+def test_apply_edits_writes_transform_and_lock() -> None:
+    card = _place(build_card("hero", 1, "u"), posX=1.0, posY=1.5, posZ=2.0, rotY=180.0, rotZ=0.0)
+    save = _save(card, build_token("gem", "u"))
+    item = layout_from_save(save).items[0]
+    item.x, item.y, item.height = 4.0, -6.0, 2.0
+    rotate_step(item, 1)
+    flip(item)
+    scale_by(item, 1.5)
+    item.locked = True
+
+    out = apply_edits(save, [item])
+    t = out["ObjectStates"][0]["Transform"]
+    assert (t["posX"], t["posY"], t["posZ"]) == (4.0, 2.0, 6.0)
+    assert t["rotY"] == pytest.approx(195.0)
+    assert t["rotZ"] == pytest.approx(180.0)
+    assert (t["scaleX"], t["scaleY"], t["scaleZ"]) == (1.5, 1.5, 1.5)
+    assert out["ObjectStates"][0]["Locked"] is True
+    # Input untouched, other objects untouched.
+    assert save["ObjectStates"][0]["Transform"]["posX"] == 1.0
+    assert out["ObjectStates"][1] == save["ObjectStates"][1]
+
+
+def test_apply_edits_flip_back_restores_rot_z() -> None:
+    card = _place(build_card("hero", 1, "u"), rotZ=180.0)
+    save = _save(card)
+    item = layout_from_save(save).items[0]
+    flip(item)
+    assert apply_edits(save, [item])["ObjectStates"][0]["Transform"]["rotZ"] == pytest.approx(0.0)
+
+
+def test_apply_edits_unflipped_keeps_rot_z() -> None:
+    card = _place(build_card("hero", 1, "u"), rotZ=179.5)
+    save = _save(card)
+    item = layout_from_save(save).items[0]
+    item.x = 3.0
+    assert apply_edits(save, [item])["ObjectStates"][0]["Transform"]["rotZ"] == 179.5
+
+
+def test_apply_edits_detects_moved_objects() -> None:
+    save = _save(build_token("a", "u"), build_token("b", "u"))
+    item = layout_from_save(save).items[1]
+    save["ObjectStates"].pop(0)  # someone removed an object: indices shifted
+    with pytest.raises(TableConflictError):
+        apply_edits(save, [item])
+
+
+# ----------------------------------------------------------------------
+# Handle drags
+# ----------------------------------------------------------------------
+
+
+def test_drag_scale_keeps_opposite_corner_fixed() -> None:
+    item = _item(build_card("hero", 1, "u"))  # 2 x 3 centred at (0, 0)
+    start = snapshot(item)
+    anchor = (-1.0, -1.5)  # top-left corner; dragging the bottom-right one
+    drag_scale(item, start, anchor, 2.0)
+    assert item.scale[0] == pytest.approx(2.0)
+    assert (item.x, item.y) == (pytest.approx(1.0), pytest.approx(1.5))
+    assert item.x - item.width / 2 == pytest.approx(-1.0)  # anchor edge unchanged
+
+
+def test_drag_scale_from_centre_keeps_position() -> None:
+    item = _item(_place(build_card("hero", 1, "u"), posX=3.0, posZ=-4.0))
+    start = snapshot(item)
+    drag_scale(item, start, (item.x, item.y), 0.5)
+    assert (item.x, item.y) == (pytest.approx(3.0), pytest.approx(4.0))
+    assert item.scale[0] == pytest.approx(0.5)
+
+
+def test_drag_scale_recomputes_from_start_each_step() -> None:
+    item = _item(build_card("hero", 1, "u"))
+    start = snapshot(item)
+    for factor in (1.5, 3.0, 1.2):
+        drag_scale(item, start, (0.0, 0.0), factor)
+    assert item.scale[0] == pytest.approx(1.2)
+
+
+@pytest.mark.parametrize(
+    ("px", "py", "expected"), [(0, -1, 0.0), (1, 0, 90.0), (0, 1, 180.0), (-1, 0, 270.0)]
+)
+def test_pointer_angle_is_clockwise_from_up(px: float, py: float, expected: float) -> None:
+    assert pointer_angle(0, 0, px, py) == pytest.approx(expected)
+
+
+def test_drag_rotate_snaps_unless_free() -> None:
+    item = _item(build_card("hero", 1, "u"))
+    start = snapshot(item)
+    drag_rotate(item, start, 0.0, 37.0)
+    assert item.rotation == pytest.approx(30.0)
+    drag_rotate(item, start, 0.0, 37.0, snap=False)
+    assert item.rotation == pytest.approx(37.0)
+
+
+def test_set_rotation_free_wraps() -> None:
+    item = _item(build_card("hero", 1, "u"))
+    set_rotation(item, -10.0, snap=False)
+    assert item.rotation == pytest.approx(350.0)
