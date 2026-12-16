@@ -4,9 +4,9 @@ import json
 import shutil
 from pathlib import Path
 
-from .builder import build_card, build_deck, build_save, build_tile, build_token
+from .builder import build_card, build_deck, build_save, build_tile, build_token, merge_into_save
 from .classifier import classify_assets
-from .composer import compose_deck_sheet, sheet_dims
+from .composer import compose_deck_back_sheet, compose_deck_sheet, sheet_dims
 from .config import Config, GameConfig
 from .optimizer import optimize_image
 from .progress import EventKind, ProgressCallback, ProgressEvent, noop
@@ -83,31 +83,19 @@ class AssetManager:
 
         return output_path
 
-    def _merge_existing_transforms(self, new_save: dict) -> None:
-        """Copy Transform values from the existing TTS save into new_save by matching GUIDs.
-
-        Preserves object positions/rotations/scale that the user set inside TTS.
-        Only top-level ObjectStates are merged; contained deck cards are left at defaults.
-        """
+    def _existing_save(self) -> dict | None:
+        """Load the current TTS save for this game, if one exists on disk."""
         tts_dir = self._config.tts_saves_dir
         if not tts_dir:
-            return
+            return None
         existing_path = tts_dir / f"{self._game.name}.json"
         if not existing_path.exists():
-            return
+            return None
         try:
             with existing_path.open(encoding="utf-8") as f:
-                existing = json.load(f)
+                return json.load(f)
         except Exception:
-            return
-        old_by_guid = {o["GUID"]: o for o in existing.get("ObjectStates", [])}
-        merged = 0
-        for obj in new_save.get("ObjectStates", []):
-            if obj["GUID"] in old_by_guid:
-                obj["Transform"] = old_by_guid[obj["GUID"]]["Transform"]
-                merged += 1
-        if merged:
-            self._on_progress(ProgressEvent(EventKind.INFO, f"Preserved layout for {merged} object(s) from existing save"))
+            return None
 
     def delete_game(self, delete_remote: bool) -> None:
         """Remove local processed files and optionally all remote assets."""
@@ -175,8 +163,8 @@ class AssetManager:
 
         prefix = self._game.github_subfolder
 
-        def _upload(local: Path, folder: str) -> str:
-            if incremental and not state.changed(local):
+        def _upload(local: Path, folder: str, force: bool = False) -> str:
+            if incremental and not force and not state.changed(local):
                 remote = state.remote_path(local)
                 url = f"{self._config.base_url}/{remote}"
                 self._on_progress(ProgressEvent(EventKind.SKIP, f"(unchanged) {url}", {"url": url}))
@@ -223,35 +211,76 @@ class AssetManager:
                 continue
 
             card_paths = [c.path for c in deck.cards]
-            deck_is_changed = not incremental or state.deck_changed(card_paths)
+            unique_back = any(c.back_path for c in deck.cards)
+            back_paths = [c.back_path for c in deck.cards if c.back_path]
+            if unique_back and deck.back_path:
+                back_paths.append(deck.back_path)
+
+            info = state.deck_info(name)
+            was_unique = bool(info and info.get("back_remote"))
+            mode_switched = info is not None and unique_back != was_unique
+            deck_is_changed = (
+                not incremental
+                or info is None
+                or mode_switched
+                or state.deck_changed(card_paths + back_paths)
+            )
 
             self._on_progress(ProgressEvent(
                 EventKind.INFO,
                 f"Deck '{name}' ({len(deck.cards)} cards){'...' if deck_is_changed else ' (unchanged)'}",
             ))
 
+            back_url = ""
             if deck_is_changed:
                 sheet_path, cols, rows = compose_deck_sheet(deck, self._processed_dir, self._on_progress)
-                old_remote = state.deck_info(name) and state.deck_info(name).get("remote")  # type: ignore[union-attr]
+                old_remote = info and info.get("remote")
                 versioned = StateManager.versioned_name(sheet_path)
                 remote = f"{prefix}/decks/{versioned}"
                 sheet_url = uploader.upload(sheet_path, remote)
                 if old_remote and old_remote != remote:
                     uploader.delete(old_remote)
-                state.mark_deck(name, card_paths, remote, cols, rows)
-            else:
-                info = state.deck_info(name)
-                sheet_url = f"{self._config.base_url}/{info['remote']}"
-                cols, rows = info["cols"], info["rows"]
-                self._on_progress(ProgressEvent(EventKind.SKIP, f"(unchanged) {sheet_url}", {"url": sheet_url}))
 
-            back_url = _upload(deck.back_path, "decks") if deck.back_path else ""
-            tts_objects.append(build_deck(name, deck_key, sheet_url, back_url, cols, rows, len(deck.cards)))
+                back_remote = None
+                if unique_back:
+                    # The shared back (if any) is baked into the back sheet; drop its standalone copy.
+                    old_back_remote = info and info.get("back_remote")
+                    if not old_back_remote and deck.back_path:
+                        old_back_remote = state.remote_path(deck.back_path)
+                    back_sheet_path = compose_deck_back_sheet(deck, self._processed_dir, self._on_progress)
+                    back_remote = f"{prefix}/decks/{StateManager.versioned_name(back_sheet_path)}"
+                    back_url = uploader.upload(back_sheet_path, back_remote)
+                    if old_back_remote and old_back_remote != back_remote:
+                        uploader.delete(old_back_remote)
+                elif was_unique and not deck.back_path:
+                    # With a shared back, the forced re-upload below replaces (and deletes) the back sheet.
+                    uploader.delete(info["back_remote"])  # type: ignore[index]
+                state.mark_deck(name, card_paths, remote, cols, rows, back_paths, back_remote)
+            else:
+                sheet_url = f"{self._config.base_url}/{info['remote']}"  # type: ignore[index]
+                cols, rows = info["cols"], info["rows"]  # type: ignore[index]
+                self._on_progress(ProgressEvent(EventKind.SKIP, f"(unchanged) {sheet_url}", {"url": sheet_url}))
+                if unique_back:
+                    back_url = f"{self._config.base_url}/{info['back_remote']}"  # type: ignore[index]
+
+            if not unique_back and deck.back_path:
+                # After leaving unique-back mode the shared back's state points at the deleted back sheet.
+                back_url = _upload(deck.back_path, "decks", force=mode_switched)
+            tts_objects.append(build_deck(
+                name, deck_key, sheet_url, back_url, cols, rows, len(deck.cards), unique_back=unique_back,
+            ))
             deck_key += 1
 
-        save_data = build_save(self._skeleton_path, tts_objects)
+        existing_save = self._existing_save()
+        if existing_save is not None:
+            save_data = merge_into_save(existing_save, tts_objects)
+            self._on_progress(ProgressEvent(
+                EventKind.INFO,
+                "Merged into existing save — hand-placed objects and layout preserved",
+            ))
+        else:
+            save_data = build_save(self._skeleton_path, tts_objects)
         save_data["SaveName"] = self._game.name
-        self._merge_existing_transforms(save_data)
         output_path = self._output_dir / f"{self._game.name}.json"
         with output_path.open("w", encoding="utf-8") as f:
             json.dump(save_data, f, indent=2, ensure_ascii=False)
