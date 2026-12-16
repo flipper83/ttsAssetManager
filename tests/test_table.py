@@ -133,13 +133,64 @@ def test_face_down_token_without_back_keeps_front() -> None:
     assert item.image == ImageRef("https://x/gem.png")
 
 
-def test_apply_image_aspect_keeps_depth_and_scale() -> None:
+def test_apply_image_aspect_keeps_area_and_scale() -> None:
     tile = _place(build_tile("board", "https://x/a.png"), scaleX=2.0, scaleZ=2.0)
     item = layout_from_save(_save(tile)).items[0]
     apply_image_aspect(item, 1.5)
-    base_d = BASE_SIZES[ItemKind.TILE][1]
-    assert item.depth == pytest.approx(base_d * 2.0)
-    assert item.width == pytest.approx(base_d * 1.5 * 2.0)
+    base = BASE_SIZES[ItemKind.TILE][0]
+    assert item.width / item.depth == pytest.approx(1.5)
+    assert item.width * item.depth == pytest.approx((base * 2.0) ** 2)
+
+
+def test_token_size_matches_tts_reference() -> None:
+    # Measured in TTS: a 2048x1311 token at scale 10.47 covers ~48.8 x 31.0 units.
+    token = _place(build_token("board", "https://x/board.png"), scaleX=10.47, scaleZ=10.47)
+    item = layout_from_save(_save(token)).items[0]
+    apply_image_aspect(item, 2048 / 1311)
+    assert item.width == pytest.approx(48.8, rel=0.02)
+    assert item.depth == pytest.approx(31.0, rel=0.02)
+
+
+def test_card_size_matches_tts_reference() -> None:
+    # Measured in TTS: a deck at scale 1.35 covers ~2.7 x 4.0 units.
+    deck = _place(
+        build_deck("d", 1, "https://x/s.png", "https://x/b.png", 2, 1, 2), scaleX=1.35, scaleZ=1.35
+    )
+    item = layout_from_save(_save(deck)).items[0]
+    assert item.width == pytest.approx(2.7, rel=0.03)
+    assert item.depth == pytest.approx(4.0, rel=0.03)
+
+
+def test_sideways_card_swaps_footprint() -> None:
+    card = build_card("wide", 1, "https://x/f.png")
+    card["SidewaysCard"] = True
+    item = layout_from_save(_save(card)).items[0]
+    assert item.width > item.depth
+
+
+def test_legacy_deck_with_only_deck_ids_shows_top_card() -> None:
+    deck = build_deck("d", 16, "https://x/s.png", "https://x/b.png", 10, 7, 3)
+    del deck["ContainedObjects"]
+    item = layout_from_save(_save(deck)).items[0]
+    assert item.count == 3
+    assert item.image == ImageRef("https://x/s.png", 10, 7, 2)
+
+
+def test_circular_tile_is_round() -> None:
+    tile = build_tile("coin", "https://x/c.png")
+    tile["CustomImage"]["CustomTile"]["Type"] = 2
+    assert layout_from_save(_save(tile)).items[0].round_shape
+
+
+def test_models_use_color_diffuse_and_round_shape() -> None:
+    model = {
+        "Name": "Custom_Model",
+        "Transform": {},
+        "ColorDiffuse": {"r": 0.1, "g": 0.5, "b": 1.0},
+    }
+    item = layout_from_save(_save(model)).items[0]
+    assert item.round_shape
+    assert item.color == (0.1, 0.5, 1.0)
 
 
 def test_apply_image_aspect_ignores_cards() -> None:
@@ -242,3 +293,40 @@ def test_image_cache_hits_own_cache(tmp_path: Path) -> None:
 
 def test_image_cache_empty_url(tmp_path: Path) -> None:
     assert ImageCache(tmp_path).get("") is None
+
+
+def test_legacy_deck_custom_follows_cell_shape() -> None:
+    # Measured in TTS: a DeckCustom with 1.51-aspect cells at scale 1 covers ~4.55 x 3.05 units.
+    deck = build_deck("d", 16, "https://x/s.png", "https://x/b.png", 10, 7, 3)
+    deck["Name"] = "DeckCustom"
+    item = layout_from_save(_save(deck)).items[0]
+    apply_image_aspect(item, 1.51)
+    assert item.width == pytest.approx(4.55, rel=0.03)
+    assert item.depth == pytest.approx(3.05, rel=0.03)
+
+
+def test_regular_deck_ignores_image_aspect() -> None:
+    item = layout_from_save(_save(build_deck("d", 1, "https://x/s.png", "", 2, 1, 2))).items[0]
+    before = (item.width, item.depth)
+    apply_image_aspect(item, 1.51)
+    assert (item.width, item.depth) == before
+
+
+def test_bags_are_shaded() -> None:
+    bag = {"Name": "Bag", "Transform": {}, "ColorDiffuse": {"r": 1.0, "g": 1.0, "b": 1.0}}
+    item = layout_from_save(_save(bag)).items[0]
+    assert all(ch < 0.5 for ch in item.color or ())
+
+
+def test_face_down_deck_custom_takes_shape_from_front() -> None:
+    deck = _place(build_deck("d", 16, "https://x/s.png", "https://x/b.png", 10, 7, 3), rotZ=180.0)
+    deck["Name"] = "DeckCustom"
+    item = layout_from_save(_save(deck)).items[0]
+    assert item.image == ImageRef("https://x/b.png")
+    assert item.shape_image == ImageRef("https://x/s.png", 10, 7, 0)
+    assert item.image_urls_needed() == ["https://x/b.png", "https://x/s.png"]
+
+
+def test_regular_items_need_only_visible_image() -> None:
+    deck = _place(build_deck("d", 1, "https://x/s.png", "https://x/b.png", 2, 1, 2), rotZ=180.0)
+    assert layout_from_save(_save(deck)).items[0].image_urls_needed() == ["https://x/b.png"]

@@ -99,8 +99,12 @@ top-to-bottom, max 10 columns.
 - TTS is Y-up; the table is the X/Z plane. Screen x = `posX`, screen y = `-posZ`,
   screen rotation = `rotY - 180` (objects face the white player at `rotY = 180`).
 - Face down = `rotZ ≈ 180`. A face-down deck shows its first contained card, face up its last.
-- Footprints at scale 1 live in `table.BASE_SIZES` (approximate — calibrate against a reference
-  save). Tiles/tokens/figurines take their width from the image aspect (`apply_image_aspect`).
+- Footprints at scale 1 live in `table.BASE_SIZES`, calibrated against a top-down TTS screenshot
+  (~18 px/unit): cards and decks are 2 × 3. Tokens (base 3.71), tiles (base 2.0) and legacy
+  `DeckCustom` decks (base 3.71) keep a constant **area** — base² × scale — and the image aspect
+  splits it: width = base·√aspect, depth = base/√aspect (`apply_image_aspect`). The shape always
+  comes from the front image, even when face down.
+- Bags are drawn with their `ColorDiffuse` darkened (`CONTAINER_SHADE`), models with it as is.
 
 ## Running
 

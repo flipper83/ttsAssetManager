@@ -18,7 +18,17 @@ from PyQt6.QtCore import (
     QTimer,
     pyqtSignal,
 )
-from PyQt6.QtGui import QAction, QBrush, QColor, QFont, QKeySequence, QPainter, QPen, QPixmap
+from PyQt6.QtGui import (
+    QAction,
+    QBrush,
+    QColor,
+    QFont,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PyQt6.QtWidgets import (
     QDockWidget,
     QFormLayout,
@@ -40,6 +50,8 @@ PX = 50.0  # scene pixels per TTS unit
 PROPS_WIDTH = 300  # initial width of the properties panel (user-resizable)
 PROPS_MIN_WIDTH = 200
 MIN_ZOOM, MAX_ZOOM = 0.05, 20.0
+_MIN_LABEL_PX = 60  # placeholders narrower than this (scene px) skip their text label
+_MIN_BADGE_PX = 50
 
 _KIND_COLOR = {
     ItemKind.CARD: "#45475a",
@@ -114,14 +126,19 @@ class TableObjectItem(QGraphicsItem):
         self.setZValue(item.height - (10_000 if is_zone else 0))
         self.setToolTip(item.label)
 
-    def set_pixmap(self, pixmap: QPixmap) -> None:
+    def set_pixmap(self, url: str, pixmap: QPixmap) -> None:
+        """Receive a loaded image: the visible side is drawn, the front sets the shape."""
+        if pixmap.isNull():
+            return
         self.prepareGeometryChange()
-        self._pixmap = pixmap
-        ref = self.item.image
-        if ref and not pixmap.isNull():
-            cell = _cell_rect(pixmap, ref)
+        it = self.item
+        if it.image and it.image.url == url:
+            self._pixmap = pixmap
+        shape = it.shape_image
+        if shape and shape.url == url:
+            cell = _cell_rect(pixmap, shape)
             if cell.height() > 0:
-                apply_image_aspect(self.item, cell.width() / cell.height())
+                apply_image_aspect(it, cell.width() / cell.height())
         self.update()
 
     def boundingRect(self) -> QRectF:
@@ -153,22 +170,33 @@ class TableObjectItem(QGraphicsItem):
                 painter.setBrush(QBrush(QColor("#313244")))
                 painter.drawRoundedRect(body.translated(4, 4), 6, 6)
                 painter.drawRoundedRect(body.translated(2, 2), 6, 6)
+            painter.save()
+            if it.round_shape:
+                clip = QPainterPath()
+                clip.addEllipse(body)
+                painter.setClipPath(clip)
             painter.drawPixmap(body, self._pixmap, _cell_rect(self._pixmap, it.image))
+            painter.restore()
         else:
-            painter.setBrush(QBrush(QColor(_KIND_COLOR[it.kind])))
-            painter.setPen(QPen(QColor("#7f849c"), 1))
-            if it.kind == ItemKind.CONTAINER:
+            fill = QColor(_KIND_COLOR[it.kind])
+            if it.color:
+                fill = QColor.fromRgbF(*(min(max(c, 0.0), 1.0) for c in it.color))
+            painter.setBrush(QBrush(fill))
+            painter.setPen(QPen(QColor("#11111b" if it.color else "#7f849c"), 1))
+            if it.round_shape:
                 painter.drawEllipse(body)
             else:
                 painter.drawRoundedRect(body, 6, 6)
             text = it.label
             if it.face_down and it.kind in (ItemKind.CARD, ItemKind.DECK):
                 text += "\n(face down)"
-            self._draw_label(painter, body, text, it.rotation)
+            if body.width() >= _MIN_LABEL_PX:
+                self._draw_label(painter, body, text, it.rotation)
 
-        if it.kind in (ItemKind.DECK, ItemKind.CONTAINER) and it.count:
+        small = body.width() < _MIN_BADGE_PX
+        if it.kind in (ItemKind.DECK, ItemKind.CONTAINER) and it.count and not small:
             self._draw_badge(painter, body, str(it.count))
-        if it.locked:
+        if it.locked and not small:
             self._draw_badge(painter, body, "🔒", left=True)
 
         if self.isSelected():
@@ -487,8 +515,8 @@ class TableWindow(QMainWindow):
                 gi.setVisible(show_overlay)
             if table_item.guid in selected_guids:
                 gi.setSelected(True)
-            if table_item.image:
-                self._request_image(table_item.image.url, gi)
+            for url in table_item.image_urls_needed():
+                self._request_image(url, gi)
 
         for snap in layout.snap_points:
             si = SnapPointItem(snap)
@@ -503,7 +531,7 @@ class TableWindow(QMainWindow):
 
     def _request_image(self, url: str, gi: TableObjectItem) -> None:
         if url in self._pixmaps:
-            gi.set_pixmap(self._pixmaps[url])
+            gi.set_pixmap(url, self._pixmaps[url])
             return
         self._items_by_url.setdefault(url, []).append(gi)
         if url not in self._pending:
@@ -518,7 +546,7 @@ class TableWindow(QMainWindow):
             return
         self._pixmaps[url] = pixmap
         for gi in self._items_by_url.pop(url, []):
-            gi.set_pixmap(pixmap)
+            gi.set_pixmap(url, pixmap)
         self._on_selection_changed()
 
     # ------------------------------------------------------------------

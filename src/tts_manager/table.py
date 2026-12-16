@@ -11,10 +11,13 @@ Screen conventions used by every consumer:
 - rotation = rotY - 180, clockwise in degrees (TTS objects face the white
   player at rotY = 180, which must render upright)
 
-Footprint sizes at scale 1 are approximations and are kept in one place
-(``BASE_SIZES``) so they can be calibrated against a reference save.
+Footprint sizes at scale 1 live in ``BASE_SIZES``. They were calibrated against
+a top-down TTS screenshot of a real save (~18 px per unit): cards are 2 x 3, and
+image-shaped objects (tokens, tiles) keep a constant *area* — base² per unit of
+scale — with the image aspect ratio splitting it between width and depth.
 """
 
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -30,19 +33,27 @@ class ItemKind(StrEnum):
     OTHER = "other"
 
 
-# Footprint (width, depth) in TTS units at scale 1. Calibrate against a reference save.
+# Footprint (width, depth) in TTS units at scale 1. For ASPECT_FROM_IMAGE kinds this is the
+# size of a square image; other aspect ratios keep the same area (see apply_image_aspect).
 BASE_SIZES: dict[ItemKind, tuple[float, float]] = {
-    ItemKind.CARD: (2.2, 3.1),
-    ItemKind.DECK: (2.2, 3.1),
+    ItemKind.CARD: (2.0, 3.0),
+    ItemKind.DECK: (2.0, 3.0),
     ItemKind.TILE: (2.0, 2.0),
-    ItemKind.TOKEN: (2.0, 2.0),
+    ItemKind.TOKEN: (3.71, 3.71),
     ItemKind.FIGURINE: (1.0, 1.0),
-    ItemKind.CONTAINER: (1.5, 1.5),
+    ItemKind.CONTAINER: (2.2, 2.2),
     ItemKind.ZONE: (1.0, 1.0),
     ItemKind.OTHER: (1.0, 1.0),
 }
 
-# Kinds whose footprint follows the image aspect ratio (depth fixed, width = depth * aspect).
+# Legacy "DeckCustom" cards take the shape of their sheet cell (measured: 1.51 cells -> 4.55 x 3.05
+# at scale 1), with the same constant-area rule and base as tokens.
+LEGACY_DECK_BASE = 3.71
+
+# TTS renders bags with a cloth texture that darkens their ColorDiffuse.
+CONTAINER_SHADE = 0.45
+
+# Kinds whose footprint follows the image aspect ratio (constant area).
 ASPECT_FROM_IMAGE = {ItemKind.TILE, ItemKind.TOKEN, ItemKind.FIGURINE}
 
 _CARD_NAMES = {"Card", "CardCustom"}
@@ -60,6 +71,7 @@ _ZONE_NAMES = {
     "DeckZone",
     "HiddenZone",
 }
+_TILE_TYPE_CIRCLE = 2  # CustomTile.Type: 0 box, 1 hex, 2 circle, 3 rounded box
 _CONTAINER_NAMES = {"Bag", "Custom_Model_Bag", "Infinite_Bag", "Custom_Model_Infinite_Bag"}
 
 
@@ -98,10 +110,26 @@ class TableItem:
     back: ImageRef | None = None
     aspect_from_image: bool = False
     scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    area_base: float = 0.0  # side of the square footprint at scale 1, for aspect_from_image items
+    round_shape: bool = False  # drawn as a circle/ellipse (bags, models, circular tiles)
+    color: tuple[float, float, float] | None = None  # ColorDiffuse, for objects without image
 
     @property
     def label(self) -> str:
         return self.nickname or self.name
+
+    @property
+    def shape_image(self) -> ImageRef | None:
+        """The image whose aspect ratio sets the footprint: the front, even when face down."""
+        return self.front or self.image
+
+    def image_urls_needed(self) -> list[str]:
+        """URLs to load to draw this item: the visible side, plus the front if it sets the shape."""
+        urls = [self.image.url] if self.image else []
+        shape = self.shape_image
+        if self.aspect_from_image and shape and shape.url not in urls:
+            urls.append(shape.url)
+        return urls
 
 
 @dataclass
@@ -152,13 +180,15 @@ def layout_from_save(save: dict) -> TableLayout:
 def apply_image_aspect(item: TableItem, aspect: float) -> None:
     """Resize an image-shaped item (tile/token/figurine) once its image's width/height is known.
 
-    Depth stays at its base size; width follows the image so the footprint keeps its proportions.
+    TTS keeps the footprint area constant (base² at scale 1) and lets the aspect ratio split it:
+    width = base·√aspect, depth = base/√aspect.
     """
     if not item.aspect_from_image or aspect <= 0:
         return
-    base_depth = BASE_SIZES[item.kind][1]
-    item.depth = base_depth * item.scale[2]
-    item.width = base_depth * aspect * item.scale[0]
+    base = item.area_base or BASE_SIZES[item.kind][0]
+    root = math.sqrt(aspect)
+    item.width = base * root * item.scale[0]
+    item.depth = base / root * item.scale[2]
 
 
 def is_face_down(rot_z: float) -> bool:
@@ -253,10 +283,12 @@ def _item_from_object(index: int, obj: dict) -> TableItem:
         item.front, item.back = _card_images(obj, obj.get("CustomDeck", {}))
     elif kind == ItemKind.DECK:
         contained = obj.get("ContainedObjects", []) or []
-        item.count = len(contained) or len(obj.get("DeckIDs", []))
-        if contained:
+        # Legacy decks may only list DeckIDs; a bare CardID is enough to find the image.
+        cards = contained or [{"CardID": cid} for cid in obj.get("DeckIDs", [])]
+        item.count = len(cards)
+        if cards:
             # Face down, the visible card is the one drawn next (first); face up, the last one.
-            top = contained[0] if face_down else contained[-1]
+            top = cards[0] if face_down else cards[-1]
             item.front, item.back = _card_images(top, obj.get("CustomDeck", {}))
     elif kind in (ItemKind.TILE, ItemKind.TOKEN, ItemKind.FIGURINE):
         img = obj.get("CustomImage", {})
@@ -264,11 +296,25 @@ def _item_from_object(index: int, obj: dict) -> TableItem:
             item.front = ImageRef(img["ImageURL"])
         if img.get("ImageSecondaryURL"):
             item.back = ImageRef(img["ImageSecondaryURL"])
+        item.round_shape = img.get("CustomTile", {}).get("Type") == _TILE_TYPE_CIRCLE
     elif kind == ItemKind.ZONE:
         # Zones are unit cubes stretched by their scale: the scale *is* the size.
         item.width, item.depth = scale[0], scale[2]
     elif kind == ItemKind.CONTAINER:
         item.count = len(obj.get("ContainedObjects", []) or [])
+
+    if item.name == "DeckCustom":
+        item.aspect_from_image = True
+        item.area_base = LEGACY_DECK_BASE
+    if kind in (ItemKind.CARD, ItemKind.DECK) and obj.get("SidewaysCard"):
+        item.width, item.depth = item.depth, item.width
+    if kind in (ItemKind.CONTAINER, ItemKind.OTHER):
+        item.round_shape = kind == ItemKind.CONTAINER or item.name.startswith("Custom_Model")
+        c = obj.get("ColorDiffuse")
+        if c:
+            shade = CONTAINER_SHADE if kind == ItemKind.CONTAINER else 1.0
+            r, g, b = (float(c.get(ch, 1.0)) * shade for ch in "rgb")
+            item.color = (r, g, b)
 
     if face_down:
         # Without a back of its own, a flipped tile/token shows its front mirrored; keep the front.
