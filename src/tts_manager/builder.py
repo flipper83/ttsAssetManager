@@ -127,14 +127,22 @@ def build_deck(
     num_width: int,
     num_height: int,
     num_cards: int,
+    unique_back: bool = False,
 ) -> dict:
+    """Build a TTS Deck. With unique_back, back_url is a sprite sheet matching the face grid.
+
+    BackIsHidden makes TTS use the back as the hidden image; otherwise it uses the last
+    cell of the face sheet, which is transparent whenever the grid isn't full. Unique-back
+    (reversible) cards keep HideWhenFaceDown off so their back is shown when flipped.
+    """
+    hide_when_face_down = not unique_back
     entry = {
         "FaceURL": sheet_url,
         "BackURL": back_url,
         "NumWidth": num_width,
         "NumHeight": num_height,
-        "BackIsHidden": False,
-        "UniqueBack": False,
+        "BackIsHidden": True,
+        "UniqueBack": unique_back,
         "Type": 0,
     }
     deck_ids = [deck_key * 100 + i for i in range(num_cards)]
@@ -142,7 +150,7 @@ def build_deck(
     for i in range(num_cards):
         card = _base_object("Card", f"deck_card:{name}:{i}")
         card["ColorDiffuse"] = {"r": 0.713235259, "g": 0.713235259, "b": 0.713235259}
-        card["HideWhenFaceDown"] = True
+        card["HideWhenFaceDown"] = hide_when_face_down
         card["Hands"] = True
         card["CardID"] = deck_key * 100 + i
         card["SidewaysCard"] = False
@@ -152,7 +160,7 @@ def build_deck(
     obj = _base_object("Deck", f"deck:{name}")
     obj["Nickname"] = name
     obj["ColorDiffuse"] = {"r": 0.713235259, "g": 0.713235259, "b": 0.713235259}
-    obj["HideWhenFaceDown"] = True
+    obj["HideWhenFaceDown"] = hide_when_face_down
     obj["SidewaysCard"] = False
     obj["DeckIDs"] = deck_ids
     obj["CustomDeck"] = {str(deck_key): entry}
