@@ -7,6 +7,7 @@ this module only draws a ``TableLayout`` and fetches images through
 """
 
 from PyQt6.QtCore import (
+    QEvent,
     QFileSystemWatcher,
     QObject,
     QPointF,
@@ -26,6 +27,7 @@ from PyQt6.QtWidgets import (
     QGraphicsView,
     QLabel,
     QMainWindow,
+    QSizePolicy,
     QStatusBar,
     QToolBar,
     QWidget,
@@ -35,6 +37,8 @@ from ..manager import AssetManager
 from ..table import ImageRef, ItemKind, SnapPoint, TableItem, TableLayout, apply_image_aspect
 
 PX = 50.0  # scene pixels per TTS unit
+PROPS_WIDTH = 300  # fixed width of the properties panel
+MIN_ZOOM, MAX_ZOOM = 0.05, 20.0
 
 _KIND_COLOR = {
     ItemKind.CARD: "#45475a",
@@ -243,11 +247,37 @@ class TableView(QGraphicsView):
         self.setMouseTracking(True)
         self._pan_from: QPointF | None = None
 
-    def wheelEvent(self, event) -> None:  # noqa: ANN001
-        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+    def _zoom_by(self, factor: float) -> None:
         current = self.transform().m11()
-        if 0.05 < current * factor < 20:
+        if MIN_ZOOM < current * factor < MAX_ZOOM:
             self.scale(factor, factor)
+
+    def wheelEvent(self, event) -> None:  # noqa: ANN001
+        # Trackpads send pixel deltas: two-finger scroll pans, Ctrl/Cmd + scroll zooms.
+        # A mouse wheel only sends angle deltas and always zooms.
+        is_trackpad = not event.pixelDelta().isNull()
+        zoom_modifier = event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
+        )
+        if is_trackpad and not zoom_modifier:
+            delta = event.pixelDelta()
+            h, v = self.horizontalScrollBar(), self.verticalScrollBar()
+            h.setValue(h.value() - delta.x())
+            v.setValue(v.value() - delta.y())
+            return
+        dy = event.angleDelta().y()
+        if dy:
+            self._zoom_by(1.15 if dy > 0 else 1 / 1.15)
+
+    def viewportEvent(self, event) -> bool:  # noqa: ANN001
+        # Trackpad pinch (macOS native gesture): value() is the relative scale change.
+        if (
+            event.type() == QEvent.Type.NativeGesture
+            and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture
+        ):
+            self._zoom_by(1.0 + event.value())
+            return True
+        return super().viewportEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: ANN001
         on_background = self.itemAt(event.position().toPoint()) is None
@@ -401,9 +431,11 @@ class TableWindow(QMainWindow):
             value.setObjectName("prop_value")
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             value.setWordWrap(True)
+            # Ignore the text's preferred width so long values wrap instead of widening the dock.
+            value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             form.addRow(f"{key}:", value)
             self._props[key] = value
-        panel.setMinimumWidth(260)
+        panel.setFixedWidth(PROPS_WIDTH)
         dock.setWidget(panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
 
@@ -510,7 +542,8 @@ class TableWindow(QMainWindow):
             return
         it = selected[0].item
         sx, sy, sz = it.scale
-        image = it.image.url if it.image else "—"
+        # Zero-width spaces after separators let long URLs wrap inside the fixed-width panel.
+        image = it.image.url.replace("/", "/\u200b") if it.image else "—"
         if it.image and it.image.is_sheet:
             image += f"\n(cell {it.image.index} of {it.image.cols}×{it.image.rows})"
         values = {
