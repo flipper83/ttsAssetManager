@@ -120,7 +120,6 @@ class TableWindow(QMainWindow):
         self._layout: TableLayout | None = None
         self._objects: list[TableObjectItem] = []
         self._dirty: set[int] = set()  # ObjectStates indices with unsaved edits
-        self._moving: set[TableObjectItem] = set()
         self._changed_on_disk = False
         self._tts_warning_shown = False
         self._pixmaps: dict[str, QPixmap] = {}
@@ -140,7 +139,9 @@ class TableWindow(QMainWindow):
         self._scene.selectionChanged.connect(self._refresh_panel)
         self._view = TableView(self._scene)
         self._view.cursor_moved.connect(self._on_cursor_moved)
-        self._view.drag_finished.connect(self._on_drag_finished)
+        self._view.items_changed.connect(self._on_items_changed)
+        self._view.edit_finished.connect(self._on_edit_finished)
+        self._view.nudge.connect(self._nudge)
         self.setCentralWidget(self._view)
 
         self._build_toolbar()
@@ -193,6 +194,17 @@ class TableWindow(QMainWindow):
         tb.addAction(self._action("－", ["-"], lambda: self._scale(1 / SCALE_STEP), "Scale down"))
         tb.addAction(self._action("🔒 Lock", ["L"], self._toggle_lock, "Lock / unlock"))
         tb.addSeparator()
+
+        self._guides_action = self._action(
+            "📐 Guides",
+            ["G"],
+            lambda: None,
+            "Snap to other objects and the grid (hold Cmd to ignore)",
+        )
+        self._guides_action.setCheckable(True)
+        self._guides_action.setChecked(True)
+        self._guides_action.toggled.connect(self._set_guides_enabled)
+        tb.addAction(self._guides_action)
 
         self._overlay_action = self._action(
             "Snap points && zones", ["Z"], lambda: None, "Show snap points and zones"
@@ -256,7 +268,6 @@ class TableWindow(QMainWindow):
         show_overlay = self._overlay_action.isChecked()
         for table_item in layout.items:
             gi = TableObjectItem(table_item)
-            gi.on_moved = self._on_item_moved
             self._scene.addItem(gi)
             self._objects.append(gi)
             if table_item.kind == ItemKind.ZONE:
@@ -352,20 +363,33 @@ class TableWindow(QMainWindow):
             gi.item.locked = lock
         self._commit(gis)
 
-    def _on_item_moved(self, gi: TableObjectItem) -> None:
-        self._moving.add(gi)
-        self._mark_dirty(gi)
+    def _on_items_changed(self, gis: list[TableObjectItem]) -> None:
+        """Live feedback while dragging: mark unsaved and keep the panel in step."""
+        for gi in gis:
+            self._mark_dirty(gi)
         self._refresh_panel()
 
-    def _on_drag_finished(self) -> None:
-        if not self._moving or not self._layout:
+    def _on_edit_finished(self, gis: list[TableObjectItem], moved: bool) -> None:
+        if moved:
+            self._settle(gis)
+        self._commit(gis)
+
+    def _settle(self, gis: list[TableObjectItem]) -> None:
+        """Raise moved objects so they rest on top of whatever they were dropped onto."""
+        if not self._layout:
             return
-        moving = list(self._moving)
-        self._moving.clear()
-        others = [i for i in self._layout.items if all(i is not gi.item for gi in moving)]
-        for gi in moving:
+        moving = {id(gi.item) for gi in gis}
+        others = [i for i in self._layout.items if id(i) not in moving]
+        for gi in gis:
             gi.item.height = resting_height(gi.item, others)
-        self._commit(moving)
+
+    def _nudge(self, dx: float, dy: float) -> None:
+        gis = self._editable_selection()
+        for gi in gis:
+            gi.item.x += dx
+            gi.item.y += dy
+        self._settle(gis)
+        self._commit(gis)
 
     def _on_panel_edited(self, field: str, value: object) -> None:
         selected = self._selected()
@@ -496,6 +520,10 @@ class TableWindow(QMainWindow):
         for i in visible:
             rect = rect.united(i.sceneBoundingRect())
         self._view.fitInView(rect.adjusted(-PX, -PX, PX, PX), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _set_guides_enabled(self, enabled: bool) -> None:
+        self._view.guides_enabled = enabled
+        self._status.showMessage(f"  📐  Guides {'on' if enabled else 'off'}", 2000)
 
     def _set_overlay_visible(self, visible: bool) -> None:
         for item in self._overlay_items:

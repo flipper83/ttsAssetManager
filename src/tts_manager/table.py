@@ -240,8 +240,8 @@ def rotate_step(item: TableItem, direction: int, step: float = ROTATION_STEP) ->
     item.rotation = target % 360.0
 
 
-def set_rotation(item: TableItem, rotation: float) -> None:
-    item.rotation = snap_rotation(rotation)
+def set_rotation(item: TableItem, rotation: float, snap: bool = True) -> None:
+    item.rotation = snap_rotation(rotation) if snap else rotation % 360.0
 
 
 def flip(item: TableItem) -> None:
@@ -259,6 +259,54 @@ def scale_by(item: TableItem, factor: float) -> None:
 
 def set_scale(item: TableItem, scale_x: float) -> None:
     scale_by(item, scale_x / (item.scale[0] or 1.0))
+
+
+@dataclass(frozen=True)
+class TransformSnapshot:
+    """Transform state at the start of a handle drag, so each step recomputes from it."""
+
+    x: float
+    y: float
+    width: float
+    depth: float
+    rotation: float
+    scale: tuple[float, float, float]
+
+
+def snapshot(item: TableItem) -> TransformSnapshot:
+    return TransformSnapshot(item.x, item.y, item.width, item.depth, item.rotation, item.scale)
+
+
+def restore(item: TableItem, snap: TransformSnapshot) -> None:
+    item.x, item.y, item.width, item.depth = snap.x, snap.y, snap.width, snap.depth
+    item.rotation, item.scale = snap.rotation, snap.scale
+
+
+def drag_scale(
+    item: TableItem, start: TransformSnapshot, anchor: tuple[float, float], factor: float
+) -> None:
+    """Scale uniformly by factor relative to start, keeping anchor fixed on the table.
+
+    The anchor is the opposite corner (Keynote/Photoshop default) or the centre.
+    """
+    restore(item, start)
+    scale_by(item, factor)
+    effective = item.scale[0] / (start.scale[0] or 1.0)
+    ax, ay = anchor
+    item.x = ax + (start.x - ax) * effective
+    item.y = ay + (start.y - ay) * effective
+
+
+def pointer_angle(cx: float, cy: float, px: float, py: float) -> float:
+    """Clockwise angle in degrees of the point (px, py) around (cx, cy); 0 = straight up."""
+    return math.degrees(math.atan2(px - cx, -(py - cy))) % 360.0
+
+
+def drag_rotate(
+    item: TableItem, start: TransformSnapshot, start_angle: float, angle: float, snap: bool = True
+) -> None:
+    """Rotate by how far the pointer turned around the item since the drag started."""
+    set_rotation(item, start.rotation + (angle - start_angle), snap=snap)
 
 
 def footprint_bounds(item: TableItem) -> tuple[float, float, float, float]:

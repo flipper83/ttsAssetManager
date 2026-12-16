@@ -13,15 +13,20 @@ from tts_manager.table import (
     TableConflictError,
     apply_edits,
     apply_image_aspect,
+    drag_rotate,
+    drag_scale,
     flip,
     footprint_bounds,
     is_face_down,
     layout_from_save,
+    pointer_angle,
     resting_height,
     rotate_step,
     scale_by,
+    set_rotation,
     set_scale,
     snap_rotation,
+    snapshot,
 )
 
 
@@ -480,3 +485,56 @@ def test_apply_edits_detects_moved_objects() -> None:
     save["ObjectStates"].pop(0)  # someone removed an object: indices shifted
     with pytest.raises(TableConflictError):
         apply_edits(save, [item])
+
+
+# ----------------------------------------------------------------------
+# Handle drags
+# ----------------------------------------------------------------------
+
+
+def test_drag_scale_keeps_opposite_corner_fixed() -> None:
+    item = _item(build_card("hero", 1, "u"))  # 2 x 3 centred at (0, 0)
+    start = snapshot(item)
+    anchor = (-1.0, -1.5)  # top-left corner; dragging the bottom-right one
+    drag_scale(item, start, anchor, 2.0)
+    assert item.scale[0] == pytest.approx(2.0)
+    assert (item.x, item.y) == (pytest.approx(1.0), pytest.approx(1.5))
+    assert item.x - item.width / 2 == pytest.approx(-1.0)  # anchor edge unchanged
+
+
+def test_drag_scale_from_centre_keeps_position() -> None:
+    item = _item(_place(build_card("hero", 1, "u"), posX=3.0, posZ=-4.0))
+    start = snapshot(item)
+    drag_scale(item, start, (item.x, item.y), 0.5)
+    assert (item.x, item.y) == (pytest.approx(3.0), pytest.approx(4.0))
+    assert item.scale[0] == pytest.approx(0.5)
+
+
+def test_drag_scale_recomputes_from_start_each_step() -> None:
+    item = _item(build_card("hero", 1, "u"))
+    start = snapshot(item)
+    for factor in (1.5, 3.0, 1.2):
+        drag_scale(item, start, (0.0, 0.0), factor)
+    assert item.scale[0] == pytest.approx(1.2)
+
+
+@pytest.mark.parametrize(
+    ("px", "py", "expected"), [(0, -1, 0.0), (1, 0, 90.0), (0, 1, 180.0), (-1, 0, 270.0)]
+)
+def test_pointer_angle_is_clockwise_from_up(px: float, py: float, expected: float) -> None:
+    assert pointer_angle(0, 0, px, py) == pytest.approx(expected)
+
+
+def test_drag_rotate_snaps_unless_free() -> None:
+    item = _item(build_card("hero", 1, "u"))
+    start = snapshot(item)
+    drag_rotate(item, start, 0.0, 37.0)
+    assert item.rotation == pytest.approx(30.0)
+    drag_rotate(item, start, 0.0, 37.0, snap=False)
+    assert item.rotation == pytest.approx(37.0)
+
+
+def test_set_rotation_free_wraps() -> None:
+    item = _item(build_card("hero", 1, "u"))
+    set_rotation(item, -10.0, snap=False)
+    assert item.rotation == pytest.approx(350.0)

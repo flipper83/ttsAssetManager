@@ -95,15 +95,24 @@ in your TTS saves folder — and rearrange it without launching Tabletop Simulat
 - Scroll or pinch to zoom, drag the background (or two-finger scroll) to pan, `Ctrl+0` to fit
 - **Snap points & zones** (`Z`) toggles global snap points and hand/scripting zones
 
-Editing (shortcuts follow TTS):
+Editing works like Keynote or Photoshop:
+
+- **Move**: drag. Selected objects move together; `Cmd`-click adds or removes from the selection.
+- **Smart guides**: while dragging, edges and centres snap to other objects, to equal spacing
+  between neighbours, and to the grid lines (every unit when zoomed in, every 5 when zoomed out).
+  Toggle them with **📐 Guides** (`G`), or hold `Cmd` while dragging to ignore them.
+- **Scale**: drag a corner handle (the opposite corner stays put; hold `Alt` to scale from the
+  centre). Scale is always uniform, as in TTS.
+- **Rotate**: drag the round handle above the object — 15° steps, hold `Shift` to rotate freely.
+- **Nudge**: arrow keys move 0.1 units, `Shift`+arrow 1 unit.
 
 | Action | Shortcut |
 |--------|----------|
-| Move | Drag (selected objects move together; `Cmd`-click adds to the selection) |
 | Rotate 15° left / right | `Q` / `E` |
 | Flip | `F` |
 | Scale up / down | `+` / `-` |
 | Lock / unlock | `L` — locked objects can't be moved, rotated or scaled until unlocked |
+| Guides on / off | `G` |
 | Save | `Ctrl+S` |
 | Reload from disk (discards edits) | `Ctrl+R` |
 

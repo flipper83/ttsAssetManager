@@ -1,7 +1,5 @@
 """Scene items for the table editor: one per TTS object, plus snap point markers."""
 
-from collections.abc import Callable
-
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import QGraphicsItem
@@ -34,16 +32,13 @@ def cell_rect(pixmap: QPixmap, ref: ImageRef) -> QRectF:
 
 
 class TableObjectItem(QGraphicsItem):
-    """Draws one TableItem. Dragging it updates the model and calls on_moved."""
+    """Draws one TableItem. Dragging/handles are driven by TableView via the model."""
 
     def __init__(self, item: TableItem) -> None:
         super().__init__()
         self.item = item
-        self.on_moved: Callable[[TableObjectItem], None] | None = None
         self._pixmaps: dict[str, QPixmap] = {}
-        self._syncing = False
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
         self.setToolTip(item.label)
         self.sync_from_model()
 
@@ -52,26 +47,13 @@ class TableObjectItem(QGraphicsItem):
     # ------------------------------------------------------------------
 
     def sync_from_model(self) -> None:
-        """Re-read position, rotation, size, stacking and movability from the TableItem."""
+        """Re-read position, rotation, size and stacking from the TableItem."""
         it = self.item
-        self._syncing = True
-        try:
-            self.prepareGeometryChange()
-            self.setPos(it.x * PX, it.y * PX)
-            self.setRotation(it.rotation)
-            self.setZValue(it.height - (_ZONE_Z_OFFSET if it.kind == ItemKind.ZONE else 0))
-            self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, it.editable)
-        finally:
-            self._syncing = False
+        self.prepareGeometryChange()
+        self.setPos(it.x * PX, it.y * PX)
+        self.setRotation(it.rotation)
+        self.setZValue(it.height - (_ZONE_Z_OFFSET if it.kind == ItemKind.ZONE else 0))
         self.update()
-
-    def itemChange(self, change, value):  # noqa: ANN001, ANN201
-        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged and not self._syncing:
-            self.item.x = self.pos().x() / PX
-            self.item.y = self.pos().y() / PX
-            if self.on_moved:
-                self.on_moved(self)
-        return super().itemChange(change, value)
 
     def set_pixmap(self, url: str, pixmap: QPixmap) -> None:
         """Receive a loaded image: kept for drawing either side; the front sets the shape."""
@@ -101,17 +83,17 @@ class TableObjectItem(QGraphicsItem):
     def shape(self) -> QPainterPath:
         path = QPainterPath()
         if self.item.round_shape:
-            path.addEllipse(self._body())
+            path.addEllipse(self.body_rect())
         else:
-            path.addRect(self._body())
+            path.addRect(self.body_rect())
         return path
 
-    def _body(self) -> QRectF:
+    def body_rect(self) -> QRectF:
         w, d = self.item.width * PX, self.item.depth * PX
         return QRectF(-w / 2, -d / 2, w, d)
 
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: ANN001
-        body = self._body()
+        body = self.body_rect()
         it = self.item
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)

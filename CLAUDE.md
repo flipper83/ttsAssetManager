@@ -22,6 +22,7 @@ src/tts_manager/
 ├── builder.py     # TTS JSON object construction (pure logic)
 ├── table.py       # Save → 2D top-down layout for the table editor (pure logic)
 ├── image_cache.py # Local cache of images referenced by a save (TTS cache + download)
+├── guides.py      # Smart alignment guides: objects, equal spacing, grid (pure logic)
 ├── state.py       # StateManager — upload hash tracking
 ├── uploader.py    # GitHubUploader — GitHub API via Git Data API
 ├── config.py      # Config dataclass + validation (multi-game)
@@ -35,7 +36,7 @@ src/tts_manager/
     ├── join_game_dialog.py    # Join an existing game from a shared save URL
     ├── delete_game_dialog.py  # Remove a game (optionally delete remote assets)
     ├── table_window.py        # 2D table editor window: loading, editing, saving
-    ├── table_view.py          # QGraphicsView: grid, zoom (wheel/pinch), pan
+    ├── table_view.py          # QGraphicsView: zoom/pan, drag with guides, handles, nudge
     ├── table_items.py         # Scene items: one per TTS object, snap point markers
     └── table_props.py         # Editable properties panel
     └── settings_dialog.py     # GitHub credentials + TTS saves folder
@@ -64,9 +65,11 @@ The project ships both a CLI and a graphical UI; both are thin wrappers around `
     (someone else pushed in the meantime).
   - **Table editor** (`TableWindow`, separate window): 2D top-down view of the local TTS save
     (`AssetManager.load_table()` → `TableLayout`). Images come from `AssetManager.fetch_image()`
-    on a thread pool. Move (drag), rotate (Q/E, 15° snap), flip (F), scale (+/-), lock (L);
-    all edit rules live in `table.py` (`rotate_step`, `flip`, `scale_by`, `resting_height`,
-    `apply_edits`). `AssetManager.save_table(items, expected_hash)` writes only the edited
+    on a thread pool. Keynote-style editing in `TableView`: drag to move with smart guides
+    (`guides.snap_box`; `G` toggles, Cmd bypasses), corner handles to scale (Alt: from centre),
+    a rotation handle (15° steps, Shift: free), arrow keys to nudge; plus Q/E, F, +/-, L.
+    All edit rules live in `table.py` (`rotate_step`, `flip`, `scale_by`, `drag_scale`,
+    `drag_rotate`, `resting_height`, `apply_edits`). `AssetManager.save_table(items, expected_hash)` writes only the edited
     objects (matched by index + GUID), keeps a backup, and raises `TableConflictError` if the
     file changed on disk since it was loaded. Add/delete objects is the next phase.
 
