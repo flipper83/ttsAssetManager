@@ -8,9 +8,11 @@ from .builder import build_card, build_deck, build_save, build_tile, build_token
 from .classifier import classify_assets
 from .composer import compose_deck_back_sheet, compose_deck_sheet, sheet_dims
 from .config import Config, GameConfig
+from .image_cache import ImageCache
 from .optimizer import optimize_image
 from .progress import EventKind, ProgressCallback, ProgressEvent, noop
 from .state import StateManager
+from .table import TableLayout, layout_from_save
 from .uploader import GitHubUploader
 
 
@@ -83,13 +85,42 @@ class AssetManager:
 
         return output_path
 
-    def _existing_save(self) -> dict | None:
-        """Load the current TTS save for this game, if one exists on disk."""
+    # ------------------------------------------------------------------
+    # Table (2D layout of the local save)
+    # ------------------------------------------------------------------
+
+    def table_save_path(self) -> Path | None:
+        """The local save the table editor works on: the one in the TTS saves folder."""
         tts_dir = self._config.tts_saves_dir
         if not tts_dir:
             return None
-        existing_path = tts_dir / f"{self._game.name}.json"
-        if not existing_path.exists():
+        return tts_dir / f"{self._game.name}.json"
+
+    def load_table(self) -> TableLayout:
+        """Read the local TTS save and project it onto the table plane."""
+        path = self.table_save_path()
+        if path is None:
+            raise RuntimeError("Set the TTS saves folder in Settings first.")
+        if not path.exists():
+            raise RuntimeError(f"No local save found at {path}. Upload or Pull first.")
+        with path.open(encoding="utf-8") as f:
+            save = json.load(f)
+        layout = layout_from_save(save)
+        self._on_progress(ProgressEvent(
+            EventKind.INFO, f"Table loaded: {len(layout.items)} objects from {path.name}",
+        ))
+        return layout
+
+    def fetch_image(self, url: str) -> Path | None:
+        """Local file for an image URL used in the save (cached; downloads on first use)."""
+        tts_dir = self._config.tts_saves_dir
+        tts_images = tts_dir.parent / "Mods" / "Images" if tts_dir else None
+        return ImageCache(self._processed_dir / "image_cache", tts_images).get(url)
+
+    def _existing_save(self) -> dict | None:
+        """Load the current TTS save for this game, if one exists on disk."""
+        existing_path = self.table_save_path()
+        if existing_path is None or not existing_path.exists():
             return None
         try:
             with existing_path.open(encoding="utf-8") as f:

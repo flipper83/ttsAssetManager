@@ -85,6 +85,21 @@ The asset tree shows the sync status of each asset at a glance:
 | `↑` | Orange | Modified — uploaded but changed locally |
 | `✓` | Gray | Up to date |
 
+### Table editor
+
+Click **▦ Table** (or `Ctrl+T`) to open a 2D top-down view of the game's local save — the one
+in your TTS saves folder — without launching Tabletop Simulator.
+
+- Real images for cards, decks (top card, with a card count), tiles and tokens; anything else
+  (dice, models, bags…) is drawn as a labelled placeholder
+- Scroll to zoom, drag the background (or middle-click drag) to pan, **F** to fit everything
+- Click an object to see its properties (position, rotation, scale, face up/down, locked…)
+- **Snap points & zones** (`Z`) toggles global snap points and hand/scripting zones
+- Reloads automatically when the save changes on disk (e.g. after saving in TTS or a Pull)
+
+Images are read from TTS's own cache when available, otherwise downloaded once and cached
+locally. The editor is read-only for now; moving, rotating and scaling objects come next.
+
 ### Team workflow
 
 1. **Person A** creates the game, uploads assets, and shares the save URL  
