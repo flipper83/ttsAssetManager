@@ -37,7 +37,8 @@ from ..manager import AssetManager
 from ..table import ImageRef, ItemKind, SnapPoint, TableItem, TableLayout, apply_image_aspect
 
 PX = 50.0  # scene pixels per TTS unit
-PROPS_WIDTH = 300  # fixed width of the properties panel
+PROPS_WIDTH = 300  # initial width of the properties panel (user-resizable)
+PROPS_MIN_WIDTH = 200
 MIN_ZOOM, MAX_ZOOM = 0.05, 20.0
 
 _KIND_COLOR = {
@@ -413,7 +414,10 @@ class TableWindow(QMainWindow):
         dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
         panel = QWidget()
         form = QFormLayout(panel)
+        # Explicit so macOS defaults (centred form, fields kept at size hint) don't apply.
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self._props: dict[str, QLabel] = {}
         for key in (
             "Name",
@@ -431,13 +435,16 @@ class TableWindow(QMainWindow):
             value.setObjectName("prop_value")
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             value.setWordWrap(True)
-            # Ignore the text's preferred width so long values wrap instead of widening the dock.
+            # Ignore the text's preferred width so selecting an object never widens the dock;
+            # long values wrap instead. The dock can still be resized by hand.
             value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             form.addRow(f"{key}:", value)
             self._props[key] = value
-        panel.setFixedWidth(PROPS_WIDTH)
+        panel.setMinimumWidth(PROPS_MIN_WIDTH)
         dock.setWidget(panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        self.resizeDocks([dock], [PROPS_WIDTH], Qt.Orientation.Horizontal)
+        self._props_dock = dock
 
     # ------------------------------------------------------------------
     # Loading
