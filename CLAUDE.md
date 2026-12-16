@@ -20,6 +20,8 @@ src/tts_manager/
 ├── composer.py    # Deck sprite sheet composition (Pillow)
 ├── optimizer.py   # Image resize/compression before upload (Pillow)
 ├── builder.py     # TTS JSON object construction (pure logic)
+├── table.py       # Save → 2D top-down layout for the table editor (pure logic)
+├── image_cache.py # Local cache of images referenced by a save (TTS cache + download)
 ├── state.py       # StateManager — upload hash tracking
 ├── uploader.py    # GitHubUploader — GitHub API via Git Data API
 ├── config.py      # Config dataclass + validation (multi-game)
@@ -32,6 +34,7 @@ src/tts_manager/
     ├── new_game_dialog.py     # Create a new game (name, assets folder)
     ├── join_game_dialog.py    # Join an existing game from a shared save URL
     ├── delete_game_dialog.py  # Remove a game (optionally delete remote assets)
+    ├── table_window.py        # 2D table editor window (QGraphicsView over a TableLayout)
     └── settings_dialog.py     # GitHub credentials + TTS saves folder
 ```
 
@@ -56,9 +59,14 @@ The project ships both a CLI and a graphical UI; both are thin wrappers around `
   - **Upload All** / **Update** / **Pull** buttons drive the same operations as the CLI.
   - Warns before upload if the remote save hash has changed since the last local sync
     (someone else pushed in the meantime).
+  - **Table editor** (`TableWindow`, separate window): 2D top-down view of the local TTS save
+    (`AssetManager.load_table()` → `TableLayout`). Images come from `AssetManager.fetch_image()`
+    on a thread pool. Read-only for now; editing (move/rotate with 15° snap/scale/flip/lock,
+    then add/delete) will write back to the local save with a backup, warning that TTS
+    overwrites it if the game is open there.
 
 Never add `print()` to library code (`models`, `classifier`, `composer`, `optimizer`, `builder`,
-`state`, `uploader`, `manager`). Always emit a `ProgressEvent` instead — this is what lets the GUI
+`table`, `image_cache`, `state`, `uploader`, `manager`). Always emit a `ProgressEvent` instead — this is what lets the GUI
 show live progress without any library code knowing about Qt.
 
 ## Asset naming conventions
@@ -85,6 +93,18 @@ top-to-bottom, max 10 columns.
 - Decks with any `db_` back use `UniqueBack: true`: `BackURL` points to a back sprite sheet with
   the same grid as the faces (cards without their own back fall back to `d_<deck>_back`)
 - Versioned filenames (`name_<sha8>.ext`) bust TTS's local image cache on update
+
+## Table editor geometry
+
+- TTS is Y-up; the table is the X/Z plane. Screen x = `posX`, screen y = `-posZ`,
+  screen rotation = `rotY - 180` (objects face the white player at `rotY = 180`).
+- Face down = `rotZ ≈ 180`. A face-down deck shows its first contained card, face up its last.
+- Footprints at scale 1 live in `table.BASE_SIZES`, calibrated against a top-down TTS screenshot
+  (~18 px/unit): cards and decks are 2 × 3. Tokens (base 3.71), tiles (base 2.0) and legacy
+  `DeckCustom` decks (base 3.71) keep a constant **area** — base² × scale — and the image aspect
+  splits it: width = base·√aspect, depth = base/√aspect (`apply_image_aspect`). The shape always
+  comes from the front image, even when face down.
+- Bags are drawn with their `ColorDiffuse` darkened (`CONTAINER_SHADE`), models with it as is.
 
 ## Running
 

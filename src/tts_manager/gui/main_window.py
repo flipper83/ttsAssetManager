@@ -33,6 +33,7 @@ from .delete_game_dialog import DeleteGameDialog
 from .join_game_dialog import JoinGameDialog
 from .new_game_dialog import NewGameDialog
 from .settings_dialog import SettingsDialog
+from .table_window import TableWindow, open_table_window
 from .worker import AssetWorker
 
 _STATUS_ICON  = {"new": "+", "modified": "↑", "ok": "✓"}
@@ -90,6 +91,7 @@ class MainWindow(QMainWindow):
         self._worker: AssetWorker | None = None
         self._selected_game: GameConfig | None = None
         self._pending_delete: GameConfig | None = None
+        self._table_windows: dict[str, TableWindow] = {}
 
         self.setWindowTitle("TTS Asset Manager")
         self.setMinimumSize(900, 580)
@@ -144,6 +146,12 @@ class MainWindow(QMainWindow):
         update_action.setShortcut(QKeySequence("Ctrl+Shift+U"))
         update_action.triggered.connect(self._on_update)
         assets_menu.addAction(update_action)
+
+        table_menu = mb.addMenu("Table")
+        table_action = QAction("Open Table Editor…", self)
+        table_action.setShortcut(QKeySequence("Ctrl+T"))
+        table_action.triggered.connect(self._open_table)
+        table_menu.addAction(table_action)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -266,6 +274,12 @@ class MainWindow(QMainWindow):
         self._pull_btn.setEnabled(False)
         self._pull_btn.clicked.connect(self._on_pull)
         layout.addWidget(self._pull_btn)
+
+        self._table_btn = QPushButton("▦ Table")
+        self._table_btn.setFixedHeight(34)
+        self._table_btn.setToolTip("Open the 2D table editor for the local save (Ctrl+T)")
+        self._table_btn.clicked.connect(self._open_table)
+        layout.addWidget(self._table_btn)
 
         layout.addStretch()
 
@@ -478,6 +492,31 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
+
+    def _open_table(self) -> None:
+        game = self._selected_game
+        if not game:
+            return
+        existing = self._table_windows.get(game.name)
+        if existing is not None:
+            existing.raise_()
+            existing.activateWindow()
+            return
+        if not self._config.tts_saves_dir:
+            QMessageBox.warning(self, "Table Editor", "Set the TTS saves folder in Settings first.")
+            return
+        processed_dir = self._root / "processed" / game.github_subfolder
+        manager = AssetManager(
+            config=self._config,
+            game=game,
+            skeleton_path=self._root / "skeleton" / "TS_Save_138.json",
+            output_dir=self._root / "output",
+            processed_dir=processed_dir,
+            state_file=processed_dir / "state.json",
+        )
+        window = open_table_window(manager, game.name)
+        self._table_windows[game.name] = window
+        window.destroyed.connect(lambda _=None, name=game.name: self._table_windows.pop(name, None))
 
     def _on_upload(self) -> None:
         self._run(incremental=False)
