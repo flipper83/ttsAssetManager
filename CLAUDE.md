@@ -34,7 +34,10 @@ src/tts_manager/
     ├── new_game_dialog.py     # Create a new game (name, assets folder)
     ├── join_game_dialog.py    # Join an existing game from a shared save URL
     ├── delete_game_dialog.py  # Remove a game (optionally delete remote assets)
-    ├── table_window.py        # 2D table editor window (QGraphicsView over a TableLayout)
+    ├── table_window.py        # 2D table editor window: loading, editing, saving
+    ├── table_view.py          # QGraphicsView: grid, zoom (wheel/pinch), pan
+    ├── table_items.py         # Scene items: one per TTS object, snap point markers
+    └── table_props.py         # Editable properties panel
     └── settings_dialog.py     # GitHub credentials + TTS saves folder
 ```
 
@@ -61,9 +64,11 @@ The project ships both a CLI and a graphical UI; both are thin wrappers around `
     (someone else pushed in the meantime).
   - **Table editor** (`TableWindow`, separate window): 2D top-down view of the local TTS save
     (`AssetManager.load_table()` → `TableLayout`). Images come from `AssetManager.fetch_image()`
-    on a thread pool. Read-only for now; editing (move/rotate with 15° snap/scale/flip/lock,
-    then add/delete) will write back to the local save with a backup, warning that TTS
-    overwrites it if the game is open there.
+    on a thread pool. Move (drag), rotate (Q/E, 15° snap), flip (F), scale (+/-), lock (L);
+    all edit rules live in `table.py` (`rotate_step`, `flip`, `scale_by`, `resting_height`,
+    `apply_edits`). `AssetManager.save_table(items, expected_hash)` writes only the edited
+    objects (matched by index + GUID), keeps a backup, and raises `TableConflictError` if the
+    file changed on disk since it was loaded. Add/delete objects is the next phase.
 
 Never add `print()` to library code (`models`, `classifier`, `composer`, `optimizer`, `builder`,
 `table`, `image_cache`, `state`, `uploader`, `manager`). Always emit a `ProgressEvent` instead — this is what lets the GUI
@@ -104,6 +109,9 @@ top-to-bottom, max 10 columns.
   `DeckCustom` decks (base 3.71) keep a constant **area** — base² × scale — and the image aspect
   splits it: width = base·√aspect, depth = base/√aspect (`apply_image_aspect`). The shape always
   comes from the front image, even when face down.
+- Edits write back `posX/posY/posZ`, `rotY = rotation + 180`, `rotZ` (+180 only when the face
+  state changed), uniform `scaleX/Y/Z` and `Locked`. Locked objects and zones aren't editable
+  (except unlocking).
 - Bags are drawn with their `ColorDiffuse` darkened (`CONTAINER_SHADE`), models with it as is.
 
 ## Running

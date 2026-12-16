@@ -1,7 +1,9 @@
 """AssetManager — public API consumed by both CLI and GUI."""
 
+import hashlib
 import json
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 from .builder import build_card, build_deck, build_save, build_tile, build_token, merge_into_save
@@ -12,7 +14,7 @@ from .image_cache import ImageCache
 from .optimizer import optimize_image
 from .progress import EventKind, ProgressCallback, ProgressEvent, noop
 from .state import StateManager
-from .table import TableLayout, layout_from_save
+from .table import TableConflictError, TableItem, TableLayout, apply_edits, layout_from_save
 from .uploader import GitHubUploader
 
 
@@ -96,20 +98,65 @@ class AssetManager:
             return None
         return tts_dir / f"{self._game.name}.json"
 
-    def load_table(self) -> TableLayout:
-        """Read the local TTS save and project it onto the table plane."""
+    TABLE_BACKUPS_KEPT = 20
+
+    def _require_table_save(self) -> Path:
         path = self.table_save_path()
         if path is None:
             raise RuntimeError("Set the TTS saves folder in Settings first.")
         if not path.exists():
             raise RuntimeError(f"No local save found at {path}. Upload or Pull first.")
-        with path.open(encoding="utf-8") as f:
-            save = json.load(f)
-        layout = layout_from_save(save)
+        return path
+
+    def table_save_hash(self) -> str | None:
+        """Content hash of the local save, or None if it doesn't exist."""
+        path = self.table_save_path()
+        if path is None or not path.exists():
+            return None
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def load_table(self) -> TableLayout:
+        """Read the local TTS save and project it onto the table plane."""
+        path = self._require_table_save()
+        raw = path.read_bytes()
+        layout = layout_from_save(json.loads(raw.decode("utf-8")))
+        layout.source_hash = hashlib.sha256(raw).hexdigest()
         self._on_progress(ProgressEvent(
             EventKind.INFO, f"Table loaded: {len(layout.items)} objects from {path.name}",
         ))
         return layout
+
+    def save_table(self, items: list[TableItem], expected_hash: str | None) -> str:
+        """Write edited items back to the local save and return the new file hash.
+
+        A timestamped backup of the previous save is kept in <processed>/backups (newest
+        TABLE_BACKUPS_KEPT). If expected_hash is given and the file changed since it was
+        loaded (e.g. TTS saved over it), TableConflictError is raised and nothing is written.
+        """
+        path = self._require_table_save()
+        raw = path.read_bytes()
+        if expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash:
+            raise TableConflictError(f"{path.name} changed on disk since it was loaded")
+        save = apply_edits(json.loads(raw.decode("utf-8")), items)
+
+        backups = self._processed_dir / "backups"
+        backups.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        backup = backups / f"{path.stem}-{stamp}.json"
+        backup.write_bytes(raw)
+        for old in sorted(backups.glob(f"{path.stem}-*.json"))[: -self.TABLE_BACKUPS_KEPT]:
+            old.unlink()
+
+        data = json.dumps(save, indent=2, ensure_ascii=False).encode("utf-8")
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+        self._on_progress(ProgressEvent(
+            EventKind.INFO,
+            f"Table saved: {len(items)} object(s) updated in {path.name} (backup: {backup.name})",
+            {"backup": str(backup)},
+        ))
+        return hashlib.sha256(data).hexdigest()
 
     def fetch_image(self, url: str) -> Path | None:
         """Local file for an image URL used in the save (cached; downloads on first use)."""
